@@ -2,7 +2,7 @@
 # Builds "dist/Transit Tracker.app", signed for use on this Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version="${VERSION:-1.0.0}"
+version="${VERSION:-1.0.1}"
 app="dist/Transit Tracker.app"
 swift build -c release --product Configurator
 rm -rf "$app"

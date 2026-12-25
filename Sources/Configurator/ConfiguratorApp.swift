@@ -34,8 +34,8 @@ struct ContentView: View {
     @State private var askAddress = false
     @State private var address = ""
 
-    /// Lines the preview up with the cards of the form below it.
-    private static let inset: CGFloat = 22, contentWidth: CGFloat = 900
+    /// Lines the preview up with the form below it, whose cards stop growing at 705 points wide.
+    private static let inset: CGFloat = 22, contentWidth: CGFloat = 749
 
     var body: some View {
         NavigationSplitView {
@@ -49,7 +49,7 @@ struct ContentView: View {
             if model.isConnected {
                 VStack(spacing: 0) {
                     preview
-                    Divider().padding(.horizontal, Self.inset)
+                    Divider().padding(.horizontal, Self.inset).frame(maxWidth: Self.contentWidth)
                     Group {
                         switch pane ?? .routes {
                         case .routes: RoutesPane(model: model)
