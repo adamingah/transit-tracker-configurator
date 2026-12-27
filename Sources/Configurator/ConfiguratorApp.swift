@@ -1,9 +1,16 @@
 import SwiftUI
 import TrackerCore
 
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// With arrivals in the menu bar, closing the window leaves them running.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !UserDefaults.standard.bool(forKey: "menuBar") }
+}
+
 @main
 struct ConfiguratorApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
+    @AppStorage("menuBar") private var menuBar = false
     var body: some Scene {
         Window("Transit Tracker", id: "main") {
             ContentView(model: model).frame(minWidth: 780, minHeight: 600).task { model.start() }
@@ -14,8 +21,15 @@ struct ConfiguratorApp: App {
                 Button("Send to Tracker") { Task { await model.send() } }.keyboardShortcut("s").disabled(!model.canSend)
                 Button("Revert Changes") { model.revert() }.disabled(!model.hasChanges || model.isSending)
                 Divider()
-                Button("Reload from Tracker") { Task { await model.reload() } }.keyboardShortcut("r").disabled(model.host == nil || model.hasChanges || model.isSending)
+                Button("Reload from Tracker") { Task { await model.reload() } }.keyboardShortcut("r").disabled(!model.isConnected || model.hasChanges || model.isSending)
+                Divider()
+                Button("Back Up Settings…") { model.backUp() }.disabled(!model.isConnected || model.isSending)
+                Button("Restore from Backup…") { model.restore() }.disabled(!model.isConnected || model.isSending)
             }
+        }
+        MenuBarExtra(isInserted: $menuBar) { ArrivalsMenu(model: model) } label: {
+            Image(systemName: "tram.fill")
+            if let next = model.arrivals.first { Text(next.minutes == 0 ? "Now" : "\(next.minutes) min") }
         }
     }
 }
@@ -78,7 +92,7 @@ struct ContentView: View {
                 Button("Revert") { model.revert() }.disabled(!model.hasChanges || model.isSending)
                 Button("Send to Tracker") { Task { await model.send() } }
                     .buttonStyle(.borderedProminent).disabled(!model.canSend)
-                    .help("Save these settings on the tracker over Wi-Fi")
+                    .help("Save these settings on the tracker")
             }
         }
         .alert("Something went wrong", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
@@ -98,13 +112,13 @@ struct ContentView: View {
         case .searching: return "Looking for trackers"
         case .connecting: return "Connecting…"
         case .failed: return "Not connected"
-        case .connected: return model.hasChanges ? "Unsent changes" : "Connected"
+        case .connected: return model.isUpdating ? "Updating firmware…" : model.hasChanges ? "Unsent changes" : model.usb != nil ? "Connected over USB" : "Connected"
         }
     }
 
     private var preview: some View {
         VStack(alignment: .leading, spacing: 8) {
-            PanelView(content: model.panel, settings: model.draft, brightness: model.brightness, fps: model.previewFPS).padding(10).background(Color(red: 0.02, green: 0.02, blue: 0.02), in: .rect(cornerRadius: 8))
+            PanelView(content: model.panel, settings: model.previewSettings, brightness: model.brightness, fps: model.previewFPS).padding(10).background(Color(red: 0.02, green: 0.02, blue: 0.02), in: .rect(cornerRadius: 8))
             HStack(spacing: 10) {
                 Text(previewCaption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
@@ -122,9 +136,12 @@ struct ContentView: View {
 
     private var previewCaption: String {
         if model.showNight && model.draft.night == nil { return "\(NightScene.names[model.tonight]), preview only" }
+        if model.showNight, let h = model.holiday, h != model.tonight { return "\(NightScene.names[model.tonight]). Tonight the tracker uses \(NightScene.names[h])." }
         if model.showNight { return "\(NightScene.names[model.tonight]), shown when nothing is running" }
+        if model.usb != nil, model.usbNetwork == nil { return "Live times for your routes. The tracker can't show them until it's on Wi-Fi." }
         if model.brightness == 0 { return "The display is turned off" }
-        if !model.feedOpen { return "Connecting to live times…" }
+        if !model.feed.isOpen { return "Connecting to live times…" }
+        if model.editing != model.draft.activeProfile() { return "Preview of \(model.profileName ?? "Everyday"), not in use right now" }
         return model.hasChanges ? "Preview of your changes with live times" : "What your tracker is showing now"
     }
 
@@ -132,17 +149,21 @@ struct ContentView: View {
         ContentUnavailableView {
             switch model.connection {
             case .failed: Label("Can't reach \(model.trackerName)", systemImage: "wifi.exclamationmark")
-            case .connecting: Label("Connecting to \(model.trackerName)", systemImage: "wifi")
+            case .connecting: Label("Connecting to \(model.trackerName)", systemImage: model.usb == nil ? "wifi" : "cable.connector")
             default: Label("Looking for your tracker", systemImage: "wifi")
             }
         } description: {
             if case .failed(let why) = model.connection { Text(why) }
-            else if model.connection == .searching { Text("Your Mac and the tracker need to be on the same Wi-Fi network. If macOS asks, allow access to devices on your local network.") }
+            else if model.connection == .searching { Text("Your Mac and the tracker need to be on the same Wi-Fi network. If macOS asks, allow access to devices on your local network. If it isn't on Wi-Fi, connect it to this Mac with a USB cable.") }
         } actions: {
             ForEach(model.found.filter { $0 != model.host || model.connection != .connecting }, id: \.self) { h in
                 Button(h.replacingOccurrences(of: ".local", with: "")) { Task { await model.connect(to: h) } }
             }
-            if case .failed = model.connection { Button("Try Again") { Task { if let h = model.host { await model.connect(to: h) } } } }
+            if case .failed = model.connection { Button("Try Again") { Task { if let h = model.host { await model.connect(to: h) } else { await model.reload() } } } }
+            ForEach(model.usbPorts, id: \.self) { p in
+                Button("Connect over USB", systemImage: "cable.connector") { Task { await model.connectUSB(p) } }.disabled(model.usb != nil && model.connection == .connecting)
+            }
+            if model.usb != nil { Button("Use Wi-Fi Instead") { Task { await model.leaveUSB() } } }
             Button("Enter Address…") { askAddress = true }
         }
     }

@@ -25,9 +25,19 @@ public enum NightScene {
         return Int(night_scene_for_night(Int32((local - 43200) / 86400)))   // nights run noon to noon
     }
 
+    /// Scenes from this position on belong to a holiday and stay out of the shuffle.
+    public static let firstHoliday = Int(night_shuffle_count())
+
+    /// The holiday scene for the night around a moment, if there is one.
+    public static func holiday(at date: Date = .now, calendar: Calendar = .current) -> Int? {
+        let c = calendar.dateComponents([.month, .day], from: date.addingTimeInterval(-43200))
+        let scene = Int(night_holiday_scene(Int32(c.month!), Int32(c.day!)))
+        return scene < 0 ? nil : scene
+    }
+
     static func draw(_ scene: Int, uptime ms: Int, now: Int) -> [RGB] {
         var bytes = [UInt8](repeating: 0, count: LEDPanel.width * LEDPanel.height * 3)
-        night_scene_draw(Int32(scene), UInt32(truncatingIfNeeded: ms), Int64(now), &bytes)
+        night_scene_draw(Int32(scene), UInt32(truncatingIfNeeded: ms), Int64(now), 0, &bytes)
         return stride(from: 0, to: bytes.count, by: 3).map { RGB(bytes[$0], bytes[$0 + 1], bytes[$0 + 2]) }
     }
 

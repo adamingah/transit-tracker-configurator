@@ -13,6 +13,7 @@ struct NightPane: View {
                 Label("Preview only. This tracker needs the night firmware before scenes and dimming can be changed.", systemImage: "info.circle")
             }
             scenes
+            if model.draft.extras != nil { outside }
             if model.draft.night != nil { dimming }
         }
     }
@@ -25,9 +26,23 @@ struct NightPane: View {
         Section {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 12)], spacing: 12) {
                 tile(NightSettings.shuffle, scene: NightScene.resolve(NightSettings.shuffle), caption: "Shuffle nightly")
-                ForEach(Array(NightScene.names.enumerated()), id: \.offset) { i, name in tile(name, scene: i, caption: name) }
+                ForEach(0..<(model.draft.night != nil && model.draft.extras == nil ? NightScene.firstHoliday : NightScene.names.count), id: \.self) { i in
+                    tile(NightScene.names[i], scene: i, caption: NightScene.names[i])
+                }
             }.padding(.vertical, 4)
         } header: { Text("Night scene") } footer: { Footnote("Shown when nothing is running. Tonight's moon: \(NightScene.moonName().lowercased()).") }
+    }
+
+    private var extras: Binding<ExtraSettings> { Binding { model.draft.extras ?? ExtraSettings() } set: { model.draft.extras = $0 } }
+
+    private var outside: some View {
+        Section {
+            Toggle("Use holiday scenes on holidays", isOn: extras.holidayScenes)
+            Toggle("Add rain or snow when it's falling outside", isOn: extras.realWeather)
+            if extras.wrappedValue.realWeather, night.wrappedValue.dimming != NightSettings.modes[1] { location }
+        } header: { Text("Holidays and weather") } footer: {
+            Footnote("Halloween is October 24 to 31, holiday lights are December 10 to 30, and fireworks are New Year's and July 4. For weather, the tracker sends its approximate location to open-meteo.com every 15 minutes. The preview above doesn't show the weather.")
+        }
     }
 
     private func tile(_ choice: String, scene: Int, caption: String) -> some View {
@@ -58,19 +73,12 @@ struct NightPane: View {
                 Text("At set times").tag(NightSettings.modes[0]); Text("Sunset to sunrise").tag(NightSettings.modes[1]); Text("Never").tag(NightSettings.modes[2])
             }
             if night.wrappedValue.dimming == NightSettings.modes[0] {
-                DatePicker("Dim at", selection: time(night.dimTime), displayedComponents: .hourAndMinute)
-                DatePicker("Brighten at", selection: time(night.brightenTime), displayedComponents: .hourAndMinute)
+                DatePicker("Dim at", selection: clock(night.dimTime), displayedComponents: .hourAndMinute)
+                DatePicker("Brighten at", selection: clock(night.brightenTime), displayedComponents: .hourAndMinute)
             }
             if night.wrappedValue.dimming == NightSettings.modes[1] {
                 LabeledContent("Today", value: sunSummary)
-                LabeledContent("Location") {
-                    HStack {
-                        TextField("City", text: $place, prompt: Text("City or ZIP code")).labelsHidden().frame(width: 170).onSubmit(findPlace)
-                        Button("Set", action: findPlace).disabled(place.isEmpty)
-                    }
-                }
-                Text(placeStatus ?? String(format: "Using %.1f°, %.1f°. Only the approximate area is stored on the tracker.", night.wrappedValue.latitude, night.wrappedValue.longitude))
-                    .font(.callout).foregroundStyle(.secondary)
+                location
             }
             level(night.wrappedValue.dimming == NightSettings.modes[2] ? "Brightness" : "Day brightness", night.dayBrightness)
             if night.wrappedValue.dimming != NightSettings.modes[2] { level("Night brightness", night.nightBrightness) }
@@ -86,11 +94,15 @@ struct NightPane: View {
         }
     }
 
-    private func time(_ minutes: Binding<Int>) -> Binding<Date> {
-        let cal = Calendar.current
-        return Binding {
-            cal.date(bySettingHour: minutes.wrappedValue / 60, minute: minutes.wrappedValue % 60, second: 0, of: .now) ?? .now
-        } set: { minutes.wrappedValue = cal.component(.hour, from: $0) * 60 + cal.component(.minute, from: $0) }
+    @ViewBuilder private var location: some View {
+        LabeledContent("Location") {
+            HStack {
+                TextField("City", text: $place, prompt: Text("City or ZIP code")).labelsHidden().frame(width: 170).onSubmit(findPlace)
+                Button("Set", action: findPlace).disabled(place.isEmpty)
+            }
+        }
+        Text(placeStatus ?? String(format: "Using %.1f°, %.1f°. Only the approximate area is stored on the tracker.", night.wrappedValue.latitude, night.wrappedValue.longitude))
+            .font(.callout).foregroundStyle(.secondary)
     }
 
     private var sunSummary: String {

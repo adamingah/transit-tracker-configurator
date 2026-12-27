@@ -88,7 +88,7 @@ final class CoreTests: XCTestCase {
             XCTAssertNotEqual(scene, previous)
             previous = scene; seen.insert(scene)
         }
-        XCTAssertEqual(seen.count, NightScene.names.count)
+        XCTAssertEqual(seen.count, NightScene.firstHoliday)
     }
 
     func testMoonAndSun() {
@@ -99,5 +99,79 @@ final class CoreTests: XCTestCase {
         let sun = SunTimes(on: at("2026-12-25T20:00:00Z"), latitude: 47.6, longitude: -122.3, calendar: cal)
         XCTAssertEqual(sun.sunrise!.timeIntervalSince(at("2026-12-25T15:56:11Z")), 0, accuracy: 120)
         XCTAssertEqual(sun.sunset!.timeIntervalSince(at("2026-12-26T00:22:38Z")), 0, accuracy: 120)
+    }
+
+    static let v2: [Entity: String] = raw.merging([
+        .nightScene: "City train", .dimming: "Never", .dimTime: "1290", .brightenTime: "405", .dayBrightness: "90", .nightBrightness: "20", .latitude: "47.6", .longitude: "-122.3",
+        .holidayScenes: "ON", .realWeather: "OFF", .serviceAlerts: "ON", .leaveAlert: "3",
+        .profile1: "Weekend;06;0;1440", .profile1Routes: "st:40_2LINE,st:1_71971", .profile2: "Late;5;1320;120", .profile2Routes: "st:40_100479,st:1_71971,-300",
+    ]) { $1 }
+
+    private func pacific(_ text: String) -> (Date, Calendar) {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        return (ISO8601DateFormatter().date(from: text)!, cal)
+    }
+
+    func testVersion2SettingsRoundTrip() {
+        let s = TrackerSettings(raw: Self.v2)
+        for (e, v) in Self.v2 { XCTAssertEqual(s.value(for: e), v, e.rawValue) }
+        XCTAssertEqual(s.problems, [])
+        var new = s
+        new.extras!.profiles.remove(at: 0)   // the second one moves up
+        XCTAssertEqual(new.changes(from: s).map(\.entity), [.profile1, .profile1Routes, .profile2, .profile2Routes])
+        XCTAssertEqual(new.value(for: .profile2), "")
+        XCTAssertNil(TrackerSettings(raw: Self.raw).extras)
+    }
+
+    func testProfilesTakeTurns() {
+        let s = TrackerSettings(raw: Self.v2)
+        for (when, expected) in [("2026-12-26T20:00:00-08:00", 0), ("2026-12-28T12:00:00-08:00", nil), ("2027-01-01T23:00:00-08:00", 1),
+                                 ("2027-01-02T01:00:00-08:00", 0), ("2027-01-01T21:59:00-08:00", nil)] as [(String, Int?)] {
+            let (date, cal) = pacific(when)
+            XCTAssertEqual(s.activeProfile(at: date, calendar: cal), expected, when)
+        }
+        XCTAssertEqual(s.using(profile: 0).value(for: .schedule), "st:40_2LINE,st:1_71971")
+        XCTAssertEqual(s.using(profile: nil), s)
+    }
+
+    func testHolidays() {
+        for (when, name) in [("2026-12-26T20:00:00-08:00", "Holiday lights"), ("2027-01-01T01:00:00-08:00", "Fireworks"), ("2027-10-31T22:00:00-07:00", "Halloween"),
+                             ("2027-07-05T01:00:00-07:00", "Fireworks"), ("2027-03-03T22:00:00-08:00", nil)] as [(String, String?)] {
+            let (date, cal) = pacific(when)
+            XCTAssertEqual(NightScene.holiday(at: date, calendar: cal).map { NightScene.names[$0] }, name, when)
+        }
+    }
+
+    func testBackup() throws {
+        let s = TrackerSettings(raw: Self.v2)
+        let backup = try Backup.decode(Backup(s, tracker: "t").encoded())
+        XCTAssertEqual(backup.settings(onto: s), s)
+        var changed = s; changed.header = "Hi"; changed.extras!.profiles = []; changed.night!.scene = "Clear sky"
+        XCTAssertEqual(backup.settings(onto: changed), s)
+        // A tracker without the newer settings only gets the ones it knows.
+        let old = TrackerSettings(raw: Self.raw)
+        XCTAssertNil(backup.settings(onto: old).extras)
+        XCTAssertThrowsError(try Backup.decode(Data("{}".utf8)))
+    }
+
+    func testLeaveAlertRecolorsDueTrips() {
+        func trip(_ at: Int) -> Trip { try! JSONDecoder().decode(Trip.self, from: Data(#"{"routeId":"x","routeName":"9","headsign":"Q","arrivalTime":\#(at),"departureTime":\#(at),"isRealtime":true}"#.utf8)) }
+        let amber = RGB(0xFFA000)
+        var s = TrackerSettings(raw: Self.v2)
+        let count = { (at: Int) in LEDPanel.render(.trips([trip(at)]), settings: s, uptime: 0, now: 0).pixels.filter { $0 == amber }.count }
+        XCTAssertGreaterThan(count(239), 10)   // reads "3min"
+        XCTAssertEqual(count(240), 0)          // reads "4min"
+        s.extras!.leaveAlert = 0
+        XCTAssertEqual(LEDPanel.render(.trips([trip(0)]), settings: s, uptime: 0, now: 0).pixels.filter { $0 == amber }.count, 0)
+    }
+
+    func testUSBMessagesAreFoundInLogOutput() {
+        var data = Data("[D] log\r\n[W] cutJRPC:{\"id\":1}\r\nJRPC:{bad}\r\nJRPC:{\"id\"".utf8)
+        XCTAssertEqual(USBTracker.messages(in: &data).map { $0["id"] as? Int }, [1])
+        data.append(Data(":2}\r\n".utf8))
+        XCTAssertEqual(USBTracker.messages(in: &data).map { $0["id"] as? Int }, [2])
+        XCTAssertEqual(USBTracker.address(.nightScene)?.id, "night_scene")
+        XCTAssertEqual(USBTracker.address(.schedule)?.id, "schedule_config")
+        XCTAssertNil(USBTracker.address(.dimTime))
     }
 }

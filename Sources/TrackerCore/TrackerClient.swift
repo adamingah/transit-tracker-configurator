@@ -2,9 +2,27 @@ import Foundation
 
 public struct TrackerSnapshot {
     public var settings: TrackerSettings
-    public var brightness: Double      // 0...1, 0 when the display is off
+    public var brightness: Double?     // 0...1, 0 when the display is off; not known over USB
+    public var name: String?
     public var firmware: String?
     public var signal: String?
+    public var network: String?        // the Wi-Fi network, when connected over USB
+    public var alert: String?          // the service alert on display
+    public var update = FirmwareUpdate()
+    public var autoUpdate: Bool?
+}
+
+public struct FirmwareUpdate: Equatable {
+    public var current = "", latest = "", isAvailable = false, isInstalling = false
+    public init() {}
+}
+
+/// What both ways of reaching a tracker can do.
+public protocol TrackerLink: Sendable {
+    func snapshot() async throws -> TrackerSnapshot
+    func apply(_ changes: [(entity: Entity, value: String)]) async throws
+    func restart() async throws
+    func previewNightScene(_ choice: String) async throws
 }
 
 public enum TrackerError: LocalizedError {
@@ -21,7 +39,7 @@ public enum TrackerError: LocalizedError {
 }
 
 /// Talks to the web server built into the tracker's firmware.
-public struct TrackerClient {
+public struct TrackerClient: TrackerLink {
     public let host: String
     private let session: URLSession
 
@@ -69,7 +87,24 @@ public struct TrackerClient {
         }
         return TrackerSnapshot(settings: TrackerSettings(raw: raw), brightness: Self.brightness(found["light/Display Brightness"] ?? [:]),
                                firmware: found["text_sensor/project_version_text"]?["state"] as? String,
-                               signal: found["sensor/Wi-Fi Signal"]?["state"] as? String)
+                               signal: found["sensor/Wi-Fi Signal"]?["state"] as? String,
+                               alert: (found["text_sensor/Service Alert"]?["state"] as? String).flatMap { $0.isEmpty || $0 == "NA" ? nil : $0 },
+                               update: Self.update(found["update/Firmware Update"] ?? [:]),
+                               autoUpdate: (found["switch/Auto-Update"]?["state"] as? String).map { $0 == "ON" })
+    }
+
+    static func update(_ d: [String: Any]) -> FirmwareUpdate {
+        var u = FirmwareUpdate()
+        u.current = d["current_version"] as? String ?? ""
+        u.latest = d["value"] as? String ?? d["latest_version"] as? String ?? ""
+        u.isAvailable = d["state"] as? String == "UPDATE AVAILABLE"
+        u.isInstalling = d["state"] as? String == "INSTALLING"
+        return u
+    }
+    public func installUpdate() async throws { try await post("update/Firmware Update/install") }
+    public func setAutoUpdate(_ on: Bool) async throws {
+        try await post("switch/Auto-Update/" + (on ? "turn_on" : "turn_off"))
+        try await post("button/write_preferences/press")
     }
 
     /// Numbers report a unit in "state", so read their bare "value" instead.

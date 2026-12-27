@@ -55,8 +55,21 @@ public enum Entity: String, CaseIterable {
     case latitude = "number/Latitude"
     case longitude = "number/Longitude"
 
+    // Only on version 2 of that firmware
+    case holidayScenes = "switch/Holiday Scenes"
+    case realWeather = "switch/Real Weather"
+    case serviceAlerts = "switch/Service Alerts"
+    case leaveAlert = "number/Leave Alert"
+    case profile1 = "text/Profile 1"
+    case profile1Routes = "text/Profile 1 Routes"
+    case profile2 = "text/Profile 2"
+    case profile2Routes = "text/Profile 2 Routes"
+
+    static let extras: [Entity] = [.holidayScenes, .realWeather, .serviceAlerts, .leaveAlert, .profile1, .profile1Routes, .profile2, .profile2Routes]
+    /// In the order the tracker's "Number Settings" text lists them.
+    static let numbers: [Entity] = [.dimTime, .brightenTime, .dayBrightness, .nightBrightness, .latitude, .longitude, .leaveAlert]
     static let night: [Entity] = [.nightScene, .dimming, .dimTime, .brightenTime, .dayBrightness, .nightBrightness, .latitude, .longitude]
-    static let required = allCases.filter { !night.contains($0) }
+    static let required = allCases.filter { !night.contains($0) && !extras.contains($0) }
     var isNumber: Bool { rawValue.hasPrefix("number/") }
 
     /// These only take effect when the tracker next receives a schedule, so it has to reconnect.
@@ -90,6 +103,7 @@ public struct TrackerSettings: Equatable {
     public var scroll = false
     /// Nil when the tracker's firmware doesn't have these settings.
     public var night: NightSettings?
+    public var extras: ExtraSettings?
 
     public init() {}
 
@@ -126,13 +140,28 @@ public struct TrackerSettings: Equatable {
             n.latitude = number(.latitude); n.longitude = number(.longitude)
             night = n
         }
+        if Entity.extras.allSatisfy({ raw[$0] != nil }) {
+            var x = ExtraSettings()
+            x.holidayScenes = raw[.holidayScenes] == "ON"; x.realWeather = raw[.realWeather] == "ON"; x.serviceAlerts = raw[.serviceAlerts] == "ON"
+            x.leaveAlert = Int(Double(raw[.leaveAlert]!) ?? 0)
+            x.profiles = [(raw[.profile1]!, raw[.profile1Routes]!), (raw[.profile2]!, raw[.profile2Routes]!)].compactMap { RouteProfile(rule: $0.0, routes: $0.1) }
+            extras = x
+        }
     }
 
     public func value(for entity: Entity) -> String {
         switch entity {
         case .baseURL: baseURL
         case .feedCode: feedCode
-        case .schedule: routeStops.map { "\($0.routeID),\($0.stopID)" + ($0.offset == 0 ? "" : ",\($0.offset)") }.joined(separator: ";")
+        case .schedule: Self.schedule(routeStops)
+        case .holidayScenes: extras?.holidayScenes == true ? "ON" : "OFF"
+        case .realWeather: extras?.realWeather == true ? "ON" : "OFF"
+        case .serviceAlerts: extras?.serviceAlerts == true ? "ON" : "OFF"
+        case .leaveAlert: "\(extras?.leaveAlert ?? 0)"
+        case .profile1: profile(0)?.rule ?? ""
+        case .profile1Routes: Self.schedule(profile(0)?.routeStops ?? [])
+        case .profile2: profile(1)?.rule ?? ""
+        case .profile2Routes: Self.schedule(profile(1)?.routeStops ?? [])
         case .header: header
         case .abbreviations: abbreviations.filter { !$0.from.isEmpty }.map { "\($0.from);\($0.to)" }.joined(separator: "\n")
         case .routeStyles: routeStyles.map { "\($0.routeID);\($0.name);\($0.color.hex)" }.joined(separator: "\n")
@@ -156,20 +185,46 @@ public struct TrackerSettings: Equatable {
         }
     }
 
+    private func profile(_ i: Int) -> RouteProfile? { extras.flatMap { i < $0.profiles.count ? $0.profiles[i] : nil } }
+    static func schedule(_ list: [RouteStop]) -> String {
+        list.map { "\($0.routeID),\($0.stopID)" + ($0.offset == 0 ? "" : ",\($0.offset)") }.joined(separator: ";")
+    }
+
+    /// The profile in charge at a moment, or nil for the everyday routes. The first match wins, as on the tracker.
+    public func activeProfile(at date: Date = .now, calendar: Calendar = .current) -> Int? {
+        extras?.profiles.firstIndex { $0.isActive(at: date, calendar: calendar) }
+    }
+    /// The same settings with a profile's routes in place of the everyday ones.
+    public func using(profile i: Int?) -> TrackerSettings {
+        guard let i, let p = profile(i) else { return self }
+        var s = self; s.routeStops = p.routeStops; return s
+    }
+
+    /// The controls this tracker has.
+    var entities: [Entity] { Entity.required + (night == nil ? [] : Entity.night) + (extras == nil ? [] : Entity.extras) }
+
     /// Only the controls whose value differs, so untouched settings are never rewritten.
     public func changes(from old: TrackerSettings) -> [(entity: Entity, value: String)] {
-        (night != nil && old.night != nil ? Entity.allCases : Entity.required).compactMap { e in value(for: e) == old.value(for: e) ? nil : (e, value(for: e)) }
+        entities.filter(old.entities.contains).compactMap { e in value(for: e) == old.value(for: e) ? nil : (e, value(for: e)) }
     }
 
     /// Problems that would make the tracker silently ignore or misread a setting.
     public var problems: [String] {
         var out: [String] = []
         let labels: [Entity: String] = [.schedule: "The list of routes", .abbreviations: "The list of abbreviations",
-                                        .routeStyles: "The list of route styles", .header: "The header text", .baseURL: "The server address"]
+                                        .routeStyles: "The list of route styles", .header: "The header text", .baseURL: "The server address",
+                                        .profile1Routes: "The first profile's list of routes", .profile2Routes: "The second profile's list of routes"]
         for e in Entity.allCases where e.isText && value(for: e).utf8.count > Self.maxTextBytes {
             out.append("\(labels[e] ?? "A label") is too long for the tracker (\(value(for: e).utf8.count) of \(Self.maxTextBytes) characters).")
         }
         if routeStops.count > Self.maxRouteStops { out.append("The server allows at most \(Self.maxRouteStops) routes.") }
+        for p in extras?.profiles ?? [] {
+            if p.name.isEmpty { out.append("Give every profile a name.") }
+            else if p.name.contains(";") || p.name.contains("\n") { out.append("Profile names can't contain a semicolon.") }
+            else if p.rule.utf8.count > 60 { out.append("The profile name “\(p.name)” is too long.") }
+            if p.days.isEmpty { out.append("Choose at least one day for \(p.name.isEmpty ? "every profile" : p.name).") }
+            if p.routeStops.count > Self.maxRouteStops { out.append("The server allows at most \(Self.maxRouteStops) routes in \(p.name).") }
+        }
         if (abbreviations.flatMap { [$0.from, $0.to] } + routeStyles.map(\.name)).contains(where: { $0.contains(";") || $0.contains("\n") }) {
             out.append("Abbreviations and route names can't contain a semicolon.")
         }

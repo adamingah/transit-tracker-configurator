@@ -12,10 +12,14 @@ namespace night_scenes {
 
 static constexpr int W = 128, H = 32;
 enum Scene { CLEAR_SKY, RAINY_WINDOW, CITY_TRAIN, DRIFTING_CLOUDS, MOUNTAIN_LAKE, SNOWY_CABIN,
-             SEATTLE_SKYLINE, NEON_CITY, MARKET_STREET, SCENE_COUNT };  // add new ones at the end: trackers save the position
+             SEATTLE_SKYLINE, NEON_CITY, MARKET_STREET,
+             HOLIDAY_LIGHTS, FIREWORKS, HALLOWEEN, SCENE_COUNT };  // add new ones at the end: trackers save the position
 static const char *const SCENE_NAMES[SCENE_COUNT] = {"Clear sky",       "Rainy window",  "City train",
                                                      "Drifting clouds", "Mountain lake", "Snowy cabin",
-                                                     "Seattle skyline", "Neon city",     "Market street"};
+                                                     "Seattle skyline", "Neon city",     "Market street",
+                                                     "Holiday lights",  "Fireworks",     "Halloween"};
+static constexpr int SHUFFLE_COUNT = HOLIDAY_LIGHTS;  // the holiday scenes stay out of the nightly shuffle
+enum Weather { DRY, RAIN, SNOW };
 
 // ---- Small helpers ----
 
@@ -943,31 +947,224 @@ inline void market_street(Row &row, uint32_t ms, float) {
   }
 }
 
+// Three houses in the snow, strung with colored lights, around a decorated tree.
+inline void holiday_lights(Row &row, uint32_t ms, float phase) {
+  const int y = row.y;
+  static const Color BULBS[] = {{255, 60, 50}, {60, 220, 90}, {80, 140, 255}, {255, 190, 60}, {230, 90, 230}};
+  row.fill(blend({8, 10, 34}, {28, 26, 62}, y / 28.0f));
+  stars(row, ms, 14, 0.8f);
+  moon(row, 113.5f, 7.5f, 4.5f, phase, 0.8f);
+  auto bulb = [&](int x, uint32_t n) {
+    const float on = 0.45f + 0.55f * clamp01(0.5f + wave(ms, 2600, (n % 3) * 867));
+    row.mix(x, BULBS[n % 5] * on);
+  };
+  static const struct { int8_t x, w, top; Color wall; } HOUSES[] = {{6, 25, 13, {72, 40, 44}}, {39, 21, 15, {40, 52, 78}}, {88, 27, 13, {66, 52, 36}}};
+  uint32_t seed = 0;
+  for (auto &h : HOUSES) {
+    seed++;
+    const int mid = h.x + h.w / 2, up = y - (h.top - 7);
+    if (up >= 0 && y < h.top) {  // roof, with snow along the slope
+      const int half = up * (h.w / 2 + 2) / 6;
+      row.span(mid - half, mid + half, {34, 28, 42});
+      for (int k = 0; k < 2; k++) {
+        row.mix(mid - half + k, {210, 218, 240});
+        row.mix(mid + half - k, {210, 218, 240});
+      }
+    }
+    if (y >= h.top && y < 27) {
+      row.span(h.x, h.x + h.w - 1, h.wall);
+      if (y == h.top)
+        for (int x = h.x; x < h.x + h.w; x += 2)
+          bulb(x, x / 2 + seed);
+      const float warm = 0.9f + 0.1f * wave(ms, 3100, seed * 900);
+      if (y >= h.top + 3 && y <= h.top + 6)
+        for (int wx : {h.x + 3, h.x + h.w - 7})
+          row.span(wx, wx + 3, Color{255, 190, 92} * warm);
+      if (y >= 21)
+        row.span(mid - 1, mid + 1, {120, 34, 34});
+    }
+  }
+  // The tree
+  const int cx = 73, up = y - 5;
+  if (y == 4) {
+    row.mix(cx, {255, 230, 120}, 0.7f + 0.3f * wave(ms, 1700));
+  } else if (up >= 0 && y < 25) {
+    const int half = 1 + (up % 7) + up / 7 * 2;
+    row.span(cx - half, cx + half, {16, 84, 44});
+    for (int x = cx - half; x <= cx + half; x++)
+      if (hash(x, y * 7 + 3) % 5 == 0)
+        bulb(x, hash(x, y));
+  } else if (y >= 25 && y < 28) {
+    row.span(cx - 1, cx + 1, {84, 52, 30});
+  }
+  if (y >= 27)
+    row.fill(blend({196, 206, 236}, {120, 132, 180}, (y - 27) / 5.0f));
+  else if (y == 26)
+    for (int x = 0; x < W; x++)
+      row.mix(x, {186, 196, 230}, hash(x / 5, 141) % 3 == 0 ? 1.0f : 0.0f);
+}
+
+// Fireworks over a dark skyline, mirrored in the water.
+inline void fireworks(Row &row, uint32_t ms, float) {
+  const int water = 25, y = row.y < water ? row.y : 2 * water - 1 - row.y - (row.y - water);
+  static const Color HUES[] = {{255, 90, 80}, {90, 170, 255}, {255, 205, 90}, {120, 255, 150}, {240, 120, 255}, {240, 240, 255}};
+  row.fill(blend({4, 5, 18}, {16, 16, 46}, row.y / 25.0f));
+  if (row.y < water)
+    stars(row, ms, 12, 0.5f);
+  const float strength = row.y < water ? 1.0f : 0.4f;
+  for (uint32_t i = 0; i < 4; i++) {
+    const uint32_t period = 3600 + i * 430, shifted = ms + i * 1130, n = shifted / period, h = hash(n, 150 + i);
+    const float t = float(shifted % period) / 1000.0f;
+    const int cx = 14 + int(i) * 28 + pick(h, 0, 16), cy = pick(h >> 8, 6, 12);
+    if (t < 0.8f) {  // the rocket going up
+      const float ry = water - (water - cy) * std::sin(t / 0.8f * 1.5707963f);
+      if (std::fabs(ry - y) < 1.0f)
+        row.add(cx, {255, 210, 150}, 0.8f * strength);
+      continue;
+    }
+    const float age = t - 0.8f, fade = clamp01(1.5f - age / 1.6f);
+    if (fade <= 0)
+      continue;
+    const float reach = (8 + h % 4) * (1 - std::exp(-age * 2.6f)), fall = age * age * 1.1f;
+    const Color c = HUES[(h >> 16) % 6];
+    if (age < 0.12f)
+      row.disc(cx, cy, 3, {255, 255, 240}, 0.8f * strength);
+    for (int ring = 0; ring < 2; ring++) {
+      const float r = reach * (ring ? 0.55f : 1.0f), dy = y - cy - fall;
+      if (std::fabs(dy) > r + 1)
+        continue;
+      const int sparks = ring ? 9 : 18;
+      for (int s = 0; s < sparks; s++) {
+        const float angle = 6.2831853f * (s + 0.5f * ring) / sparks;
+        if (std::fabs(std::sin(angle) * r - dy) < 0.6f)
+          row.add(cx + int(std::lround(std::cos(angle) * r)), ring ? Color{255, 240, 200} : c,
+                  fade * strength * (hash(s, ms / 90) % 4 == 0 ? 0.5f : 1.0f));
+      }
+    }
+  }
+  if (row.y < water) {
+    for (int b = 0; b * 8 < W; b++) {
+      const int top = water - 2 - int(hash(b, 160) % 7);
+      if (row.y >= top)
+        for (int x = b * 8; x < b * 8 + 7; x++)
+          row.mix(x, x % 2 && row.y % 2 && hash(x, row.y * 3 + 161) % 3 == 0 ? Color{190, 140, 70} : Color{10, 11, 26});
+    }
+  } else if (row.y == water) {
+    row.fill({20, 24, 52});
+  }
+}
+
+// A big moon, bats, a crooked fence and flickering pumpkins.
+inline void halloween(Row &row, uint32_t ms, float) {
+  const int y = row.y;
+  row.fill(blend({22, 8, 40}, {92, 34, 40}, y / 27.0f));
+  stars(row, ms, 12, 0.5f);
+  row.disc(92, 11, 13, {255, 130, 40}, 0.12f);
+  row.disc(92, 11, 9, {255, 168, 74}, 1.0f);
+  row.disc(89, 8, 2, {224, 134, 56}, 0.8f);
+  row.disc(95, 13, 2.5f, {224, 134, 56}, 0.8f);
+  static const char *const BAT[2][3] = {{"X.....X", "XX.X.XX", "..XXX.."}, {"..X.X..", ".XXXXX.", "XX.X.XX"}};
+  for (uint32_t i = 0; i < 4; i++) {
+    const int x = int(cycle(ms, 15000 + i * 2700, i * 5200) * (W + 20)) - 10;
+    const int by = 3 + int(i) * 3 + int(std::lround(2 * wave(ms, 2300, i * 700))), line = y - by;
+    if (line >= 0 && line < 3)
+      for (int k = 0; k < 7; k++)
+        if (BAT[(ms / 170 + i) % 2][line][k] == 'X')
+          row.mix((i % 2 ? W - x : x) + k, {8, 4, 12});
+  }
+  auto ground = [](int x) { return 26 - int(std::lround(1.5f * std::sin(x * 0.05f) + std::sin(x * 0.11f + 1))); };
+  // A bare tree
+  if (y >= 7 && y < 27) {
+    row.span(24, y > 20 ? 27 : 26, {12, 6, 14});
+    static const int8_t LIMBS[][4] = {{24, 14, -1, 9}, {26, 12, 1, 8}, {24, 18, -1, 6}, {26, 17, 1, 9}};  // x, y, direction, length
+    for (auto &l : LIMBS) {
+      const int k = l[1] - y;
+      if (k >= 0 && k * 2 < l[3]) {
+        row.mix(l[0] + l[2] * k * 2, {12, 6, 14});
+        row.mix(l[0] + l[2] * (k * 2 + 1), {12, 6, 14});
+      }
+    }
+  }
+  for (int x = 0; x < W; x++) {
+    const int g = ground(x);
+    if (x > 50 && x % 5 < 2 && y >= g - 5 - int(hash(x / 5, 170) % 2) && y < g)
+      row.mix(x, {18, 10, 20});  // fence posts, then the rail between them
+    if (x > 50 && y == g - 3)
+      row.mix(x, {18, 10, 20});
+    if (y >= g)
+      row.mix(x, blend({24, 16, 26}, {10, 6, 12}, (y - g) / 6.0f));
+  }
+  static const char *const FACE[] = {"...S....", ".OOOOOO.", "OOYOOYOO", "OOOOOOOO", "OYOYYOYO", "OOYYYYOO", ".OOOOOO."};
+  for (int n = 0; n < 4; n++) {
+    static const uint8_t AT[] = {8, 44, 73, 112};
+    const int line = y - (ground(AT[n] + 4) - 5);
+    if (line < 0 || line > 6)
+      continue;
+    const float flicker = 0.75f + 0.25f * wave(ms, 700 + n * 130, n * 211) * wave(ms, 1900, n * 577);
+    for (int k = 0; k < 8; k++) {
+      const char c = FACE[line][k];
+      if (c == 'O')
+        row.mix(AT[n] + k, Color{226, 104, 20} * (k == 2 || k == 5 ? 0.8f : 1.0f));
+      else if (c == 'Y')
+        row.mix(AT[n] + k, Color{255, 226, 110} * flicker);
+      else if (c == 'S')
+        row.mix(AT[n] + k, {60, 120, 40});
+    }
+  }
+}
+
+// Real rain or snow falling in front of a scene that doesn't have its own.
+inline void falling(Row &row, uint32_t ms, Weather weather) {
+  const bool snow = weather == SNOW;
+  for (uint32_t i = 0; i < (snow ? 40u : 26u); i++) {
+    const uint32_t period = snow ? 5200 + hash(i, 180) % 3600 : 700 + hash(i, 181) % 600, shifted = ms + hash(i, 182) % period;
+    const int len = snow ? 1 : 3, back = int(cycle(shifted, period) * (H + 6)) - 3 - row.y;
+    if (back < 0 || back >= len)
+      continue;
+    int x = pick(hash(i, 183 + shifted / period), 0, W - 1);
+    if (snow)
+      x += int(std::lround(2 * wave(ms, 3400, i * 610)));
+    row.mix(x, snow ? Color{235, 240, 255} : Color{170, 200, 240}, snow ? 0.85f : 0.4f * (1 - back / 3.0f));
+  }
+}
+inline bool has_own_weather(Scene s) { return s == RAINY_WINDOW || s == MARKET_STREET || s == SNOWY_CABIN; }
+
+// The scene for a holiday, or SCENE_COUNT on any other day.
+inline Scene holiday_scene(int month, int day) {
+  if ((month == 12 && day == 31) || (month == 1 && day == 1) || (month == 7 && day == 4))
+    return FIREWORKS;
+  if (month == 12 && day >= 10 && day <= 30)
+    return HOLIDAY_LIGHTS;
+  if (month == 10 && day >= 24)
+    return HALLOWEEN;
+  return SCENE_COUNT;
+}
+
 // ---- Choosing and drawing ----
 
-// Shuffles all the scenes, shows each once, then reshuffles, never repeating one two nights running.
+// Shuffles the everyday scenes, shows each once, then reshuffles, never repeating one two nights running.
 // Pass a day number that changes at noon so a scene lasts the whole night.
 inline Scene scene_for_night(int32_t night) {
-  uint32_t n = uint32_t(night), round = n / SCENE_COUNT;
+  uint32_t n = uint32_t(night), round = n / SHUFFLE_COUNT;
   auto shuffle = [](uint32_t round, int *order) {
-    for (int i = 0; i < SCENE_COUNT; i++)
+    for (int i = 0; i < SHUFFLE_COUNT; i++)
       order[i] = i;
-    for (int i = SCENE_COUNT - 1; i > 0; i--)
+    for (int i = SHUFFLE_COUNT - 1; i > 0; i--)
       std::swap(order[i], order[hash(round, 80 + i) % (i + 1)]);
   };
-  int order[SCENE_COUNT], before[SCENE_COUNT];
+  int order[SHUFFLE_COUNT], before[SHUFFLE_COUNT];
   shuffle(round, order);
   if (round > 0) {
     shuffle(round - 1, before);
-    if (before[SCENE_COUNT - 1] == order[0])
+    if (before[SHUFFLE_COUNT - 1] == order[0])
       std::swap(order[0], order[1]);
   }
-  return Scene(order[n % SCENE_COUNT]);
+  return Scene(order[n % SHUFFLE_COUNT]);
 }
 
 // Calls put(x, y, r, g, b) for every pixel, black ones included, so a frame can be painted straight
 // over an old one without clearing it first.
-template<typename Put> void draw(Scene scene, uint32_t ms, int64_t unix_time, Put put) {
+template<typename Put> void draw(Scene scene, uint32_t ms, int64_t unix_time, Put put, Weather weather = DRY) {
   const float phase = moon_phase(unix_time);
   Row row;
   for (row.y = 0; row.y < H; row.y++) {
@@ -980,8 +1177,13 @@ template<typename Put> void draw(Scene scene, uint32_t ms, int64_t unix_time, Pu
       case SEATTLE_SKYLINE: seattle_skyline(row, ms, phase); break;
       case NEON_CITY: neon_city(row, ms, phase); break;
       case MARKET_STREET: market_street(row, ms, phase); break;
+      case HOLIDAY_LIGHTS: holiday_lights(row, ms, phase); break;
+      case FIREWORKS: fireworks(row, ms, phase); break;
+      case HALLOWEEN: halloween(row, ms, phase); break;
       default: clear_sky(row, ms, phase); break;
     }
+    if (weather != DRY && !has_own_weather(scene))
+      falling(row, ms, weather);
     for (int x = 0; x < W; x++) {
       const Color &c = row.px[x];
       auto byte = [](float v) { return uint8_t(std::clamp(v, 0.0f, 255.0f)); };
