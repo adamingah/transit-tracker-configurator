@@ -14,6 +14,8 @@ public struct TrackerSnapshot {
 
 public struct FirmwareUpdate: Equatable {
     public var current = "", latest = "", isAvailable = false, isInstalling = false
+    /// False until the tracker has looked for updates since it started.
+    public var isChecked = false
     public init() {}
 }
 
@@ -97,6 +99,7 @@ public struct TrackerClient: TrackerLink {
         var u = FirmwareUpdate()
         u.current = d["current_version"] as? String ?? ""
         u.latest = d["value"] as? String ?? d["latest_version"] as? String ?? ""
+        u.isChecked = !["", "UNKNOWN"].contains(d["state"] as? String ?? "")
         u.isAvailable = d["state"] as? String == "UPDATE AVAILABLE"
         u.isInstalling = d["state"] as? String == "INSTALLING"
         return u

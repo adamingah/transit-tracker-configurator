@@ -100,13 +100,16 @@ public struct LEDPanel {
 
     private mutating func schedule(_ trips: [Trip], _ s: TrackerSettings, _ ms: Int, _ now: Int) {
         struct Row { var name: String, color: RGB, sign: String, time: String, timeW: Int, timeOff: Int, clip: (Int, Int), overflow: Int, live: Bool, leave: Bool }
+        // Destinations all start in one column, after the widest route name.
+        let names = trips.map { t in s.routeStyles.last { $0.routeID == t.routeId }?.name ?? t.routeName }
+        let column = (names.map { Self.measure($0).width }.max() ?? 0) + 3
         let rows = trips.map { t -> Row in
             let sign = Self.shorten(t.headsign, s)
             let style = s.routeStyles.last { $0.routeID == t.routeId }
             let name = style?.name ?? t.routeName
             let left = (s.timeDisplay == "departure" ? t.departureTime : t.arrivalTime) - now, warn = s.extras?.leaveAlert ?? 0
             let time = Self.duration(left, s)
-            let tm = Self.measure(time), start = Self.measure(name).width + 3
+            let tm = Self.measure(time), start = column
             let end = Self.width - tm.width - 2 - (t.isRealtime ? 8 : 0)
             return Row(name: name, color: style?.color ?? t.routeColor.flatMap(RGB.init(hex:)) ?? RGB(0x028e51), sign: sign, time: time,
                        timeW: tm.width, timeOff: tm.offset, clip: (start, end), overflow: Self.measure(sign).width - (end - start), live: t.isRealtime,

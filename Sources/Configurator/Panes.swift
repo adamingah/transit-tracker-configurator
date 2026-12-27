@@ -269,7 +269,7 @@ struct TrackerPane: View {
                     LabeledContent("Updates") {
                         if model.isUpdating { ProgressView().controlSize(.small) }
                         else if model.update.isAvailable { Button("Install Version \(model.update.latest)…") { confirmUpdate = true }.disabled(model.hasChanges) }
-                        else { Text("Up to date").foregroundStyle(.secondary) }
+                        else { Text(model.update.isChecked ? "Up to date" : "Not checked yet").foregroundStyle(.secondary) }
                     }
                     if let auto = model.autoUpdate { Toggle("Install updates automatically", isOn: Binding { auto } set: { model.setAutoUpdate($0) }) }
                 }

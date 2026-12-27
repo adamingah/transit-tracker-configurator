@@ -174,4 +174,17 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(USBTracker.address(.schedule)?.id, "schedule_config")
         XCTAssertNil(USBTracker.address(.dimTime))
     }
+
+    func testUpdateState() {
+        XCTAssertFalse(TrackerClient.update(["state": "UNKNOWN", "value": ""]).isChecked)
+        XCTAssertTrue(TrackerClient.update(["state": "NO UPDATE", "value": "2.0.0"]).isChecked)
+        XCTAssertTrue(TrackerClient.update(["state": "UPDATE AVAILABLE", "value": "2.0.1"]).isAvailable)
+    }
+
+    func testDestinationsLineUp() {
+        let json = #"[{"routeId":"a","routeName":"1 Line","headsign":"HH","arrivalTime":600,"departureTime":600,"isRealtime":false},{"routeId":"b","routeName":"2 Line","headsign":"HH","arrivalTime":900,"departureTime":900,"isRealtime":false}]"#
+        let p = LEDPanel.render(.trips(try! JSONDecoder().decode([Trip].self, from: Data(json.utf8))), settings: TrackerSettings(), uptime: 0, now: 0)
+        let first = { (rows: Range<Int>) in rows.flatMap { y in (0..<LEDPanel.width).filter { p.pixels[y * LEDPanel.width + $0] == RGB(0xFFFFFF) } }.min()! }
+        XCTAssertEqual(first(2..<12), first(12..<22))
+    }
 }
