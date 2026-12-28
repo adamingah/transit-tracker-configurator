@@ -77,6 +77,16 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(new.changes(from: TrackerSettings(raw: Self.raw)).isEmpty, "older firmware must not be sent night settings")
     }
 
+    /// The tracker prints "nan" for a number it has no value for, and a backup file can hold anything.
+    func testUnusableNumbersDoNotCrash() {
+        for bad in ["nan", "inf", "-inf", "1e30", "NA", ""] {
+            var raw = Self.v2
+            for e in Entity.numbers { raw[e] = bad }
+            let s = TrackerSettings(raw: raw)
+            for e in Entity.numbers { XCTAssertEqual(Double(s.value(for: e)), 0, "\(e.rawValue) from \(bad)") }
+        }
+    }
+
     func testShuffleLastsAllNightAndNeverRepeats() {
         let zone = TimeZone(identifier: "America/Los_Angeles")!
         var cal = Calendar(identifier: .gregorian); cal.timeZone = zone

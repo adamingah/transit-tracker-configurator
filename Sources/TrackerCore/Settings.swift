@@ -130,9 +130,14 @@ public struct TrackerSettings: Equatable {
         listMode = raw[.listMode] ?? listMode
         orientation = raw[.orientation] ?? orientation
         scroll = raw[.scroll] == "ON"
+        /// 0 for anything unusable, such as the "nan" a tracker reports for a number without a value.
+        /// Converting that, or something enormous, to Int would crash.
+        func number(_ e: Entity) -> Double {
+            guard let n = raw[e].flatMap(Double.init), abs(n) < 1_000_000 else { return 0 }
+            return n
+        }
         if Entity.night.allSatisfy({ raw[$0] != nil }) {
             var n = NightSettings()
-            func number(_ e: Entity) -> Double { Double(raw[e]!) ?? 0 }
             n.scene = raw[.nightScene]!
             n.dimming = raw[.dimming]!
             n.dimTime = Int(number(.dimTime)); n.brightenTime = Int(number(.brightenTime))
@@ -143,7 +148,7 @@ public struct TrackerSettings: Equatable {
         if Entity.extras.allSatisfy({ raw[$0] != nil }) {
             var x = ExtraSettings()
             x.holidayScenes = raw[.holidayScenes] == "ON"; x.realWeather = raw[.realWeather] == "ON"; x.serviceAlerts = raw[.serviceAlerts] == "ON"
-            x.leaveAlert = Int(Double(raw[.leaveAlert]!) ?? 0)
+            x.leaveAlert = Int(number(.leaveAlert))
             x.profiles = [(raw[.profile1]!, raw[.profile1Routes]!), (raw[.profile2]!, raw[.profile2Routes]!)].compactMap { RouteProfile(rule: $0.0, routes: $0.1) }
             extras = x
         }
